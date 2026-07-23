@@ -57,3 +57,68 @@ plugin will re-wake when needed.
 * NVIDIA UVM Managed Memory, MIG (Multi Instance GPU), and MPS (Multi-Process
   Service) are currently not supported for checkpointing. Future CUDA releases
   will add support for these.
+
+# cuda_plugin_no_restore Variant
+
+## Purpose
+The `cuda_plugin_no_restore` variant strips the `ACTION_RESTORE` and
+`ACTION_UNLOCK` calls from the CRIU restore path. GPU state restoration is
+delegated to an external agent (e.g., `nvproxycli restore`) instead of being
+handled by the CRIU plugin.
+
+This enables **GPU migration**: restoring a process that was checkpointed on
+GPU0 onto a different physical GPU (e.g., GPU1) by allowing the external
+agent to remap GPU device mappings during restore.
+
+## Build (Inside Container)
+
+The plugin must be compiled inside a container matching the target runtime
+(glibc version, CRIU version). The build requires CRIU source tree headers
+and the installed CRIU plugin ABI.
+
+```bash
+# Prerequisites: CRIU source tree compiled (make) inside the container
+# This builds compel and generates required headers.
+
+cd /path/to/criu-source
+gcc -g -Wall -shared -nostartfiles -fPIC \
+  -include /usr/include/errno.h \
+  -include /usr/include/string.h \
+  -iquote./criu/include \
+  -iquote./criu/arch/x86/include \
+  -I./include \
+  -I./compel/include \
+  -I./compel/lib/uapi \
+  -I./compel/plugins/include \
+  -I./compel/plugins/std \
+  plugins/cuda/cuda_plugin_no_restore.c \
+  -o cuda_plugin_no_restore.so
+```
+
+**Critical**: The source tree's `criu-plugin.h` must match the installed CRIU
+version's `CR_PLUGIN_HOOK__MAX` value. If building against CRIU 4.2, copy the
+installed header:
+
+```bash
+cp /usr/include/criu/criu-plugin.h /path/to/criu-source/criu/include/criu-plugin.h
+```
+
+## Install
+
+```bash
+cp cuda_plugin_no_restore.so /usr/lib/criu/cuda_plugin.so
+chmod 755 /usr/lib/criu/cuda_plugin.so
+```
+
+## Checkpoint/Restore Flow
+
+```
+nvproxycli snapshot          # GPU checkpoint via nvproxy
+podman container checkpoint  # CRIU dump (no GPU restore in plugin)
+podman container restore     # CRIU restore (no GPU restore in plugin)
+nvproxycli restore           # GPU restore via nvproxy
+```
+
+After CRIU restore and before `nvproxycli restore`, GPU memory usage is at
+baseline (~35 MiB) — all CUDA contexts have been released by the snapshot
+step.
